@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { DocumentEditor, DocumentEditorHandle, DocumentOutlineEntry } from "./DocumentEditor";
@@ -351,11 +351,22 @@ function ProjectWorkspace({
   const [renamingDocument, setRenamingDocument] = useState(false);
   const [exportingRtf, setExportingRtf] = useState(false);
   const [exportingStyles, setExportingStyles] = useState(false);
+  const [documentViewport, setDocumentViewport] = useState({ top: 0, height: 1 });
   const pendingDocuments = useRef(new Map<string, DocumentParagraph[]>());
   const saveTimer = useRef<number | null>(null);
   const maxSaveTimer = useRef<number | null>(null);
   const saveRun = useRef<Promise<boolean> | null>(null);
   const closingWindow = useRef(false);
+
+  const handleDocumentViewportChange = useCallback((top: number, height: number) => {
+    setDocumentViewport({ top, height });
+  }, []);
+
+  function scrollFromNavigation(event: ReactPointerEvent<HTMLDivElement>) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const fraction = (event.clientY - bounds.top) / bounds.height;
+    editorRef.current?.scrollToFraction(fraction);
+  }
 
   const activeDocument = snapshot.documents.find((document) => document.id === activeDocumentId) ?? null;
   const openDocuments = openDocumentIds
@@ -368,6 +379,7 @@ function ProjectWorkspace({
     .filter((style) => style.type === "character")
     .sort((first, second) => first.sortOrder - second.sortOrder);
   const styleVersion = snapshot.styles.map((style) => `${style.id}:${style.updatedAt}`).join("|");
+  const navigationFontSizes = useMemo(() => resolveNavigationFontSizes(snapshot.styles), [snapshot.styles]);
 
   useEffect(() => {
     localStorage.setItem("tagg-ed-spell-check", String(spellCheck));
@@ -877,6 +889,7 @@ function ProjectWorkspace({
                   key={`${activeDocument.id}:${styleVersion}`}
                   onChange={documentChanged}
                   onOutlineChange={(_documentId, entries) => setOutline(entries)}
+                  onViewportChange={handleDocumentViewportChange}
                   paragraphs={activeDocument.content.paragraphs}
                   ref={editorRef}
                   searchQuery={searchQuery}
@@ -891,6 +904,51 @@ function ProjectWorkspace({
           <aside className="side-panel navigation-panel">
             <div className="panel-heading">
               <div><h3>Navigation</h3></div>
+            </div>
+            <div className="navigation-preview" aria-label="Current document overview">
+              <div
+                className="navigation-document"
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  event.preventDefault();
+                  scrollFromNavigation(event);
+                }}
+                onPointerMove={(event) => {
+                  if (event.currentTarget.hasPointerCapture(event.pointerId)) scrollFromNavigation(event);
+                }}
+              >
+                {activeDocument?.content.paragraphs.map((paragraph, index) => (
+                  <p
+                    key={index}
+                    style={{
+                      fontSize: `${(navigationFontSizes.get(paragraph.style) ?? 11) / 5}px`,
+                      lineHeight: `${(navigationFontSizes.get(paragraph.style) ?? 11) / 5}px`,
+                    }}
+                  >
+                    {paragraph.text.map((span, spanIndex) => (
+                      <span
+                        key={spanIndex}
+                        style={span.style ? {
+                          fontSize: `${(navigationFontSizes.get(span.style) ?? 11) / 5}px`,
+                          lineHeight: `${(navigationFontSizes.get(span.style) ?? 11) / 5}px`,
+                        } : undefined}
+                      >
+                        {span.text}
+                      </span>
+                    ))}
+                  </p>
+                ))}
+                {activeDocument && (
+                  <div
+                    aria-hidden="true"
+                    className="navigation-viewport"
+                    style={{
+                      height: `${documentViewport.height * 100}%`,
+                      top: `${documentViewport.top * 100}%`,
+                    }}
+                  />
+                )}
+              </div>
             </div>
           </aside>
 
@@ -1055,4 +1113,27 @@ function ProjectWorkspace({
       </section>
     </main>
   );
+}
+
+function resolveNavigationFontSizes(styles: StyleSummary[]) {
+  const byName = new Map(styles.map((style) => [style.name, style]));
+  const resolved = new Map<string, number>();
+
+  function resolve(styleName: string, visiting = new Set<string>()): number {
+    const cached = resolved.get(styleName);
+    if (cached !== undefined) return cached;
+    if (visiting.has(styleName)) return 11;
+    visiting.add(styleName);
+    const style = byName.get(styleName);
+    const fontSize = typeof style?.definition.fontSize === "number"
+      ? style.definition.fontSize
+      : style?.definition.basedOn
+        ? resolve(style.definition.basedOn, visiting)
+        : 11;
+    resolved.set(styleName, fontSize);
+    return fontSize;
+  }
+
+  for (const style of styles) resolve(style.name);
+  return resolved;
 }

@@ -16,6 +16,7 @@ interface DocumentEditorProps {
   styles: EditorStyle[];
   onChange: (documentId: string, paragraphs: DocumentParagraph[]) => void;
   onOutlineChange: (documentId: string, entries: DocumentOutlineEntry[]) => void;
+  onViewportChange: (top: number, height: number) => void;
 }
 
 export interface DocumentOutlineEntry {
@@ -50,6 +51,7 @@ export interface DocumentEditorHandle {
   applyStyle: (styleName: string, type: "paragraph" | "character") => boolean;
   assignParagraphStyleAndClearCharacterStyles: (styleName: string) => boolean;
   focusParagraph: (paragraphIndex: number) => boolean;
+  scrollToFraction: (fraction: number) => boolean;
 }
 
 const StyledParagraph = Node.create({
@@ -371,10 +373,11 @@ const ParagraphSpacing = Extension.create({
 });
 
 export const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(function DocumentEditor(
-  { documentId, paragraphs, searchQuery, title, spellCheck, styles, onChange, onOutlineChange },
+  { documentId, paragraphs, searchQuery, title, spellCheck, styles, onChange, onOutlineChange, onViewportChange },
   ref,
 ) {
   const loaded = useRef(false);
+  const frameRef = useRef<HTMLDivElement>(null);
   const fontSizes = useMemo(() => resolveFontSizes(styles), [styles]);
   const fontFamilies = useMemo(() => resolveFontFamilies(styles), [styles]);
   const bolds = useMemo(() => resolveBold(styles), [styles]);
@@ -550,6 +553,34 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorPro
   }, [editor, spellCheck]);
 
   useEffect(() => {
+    const frame = frameRef.current;
+    const content = frame?.querySelector<HTMLElement>(".document-content");
+    const scrollContainer = frame?.closest<HTMLElement>(".editor-surface");
+    if (!content || !scrollContainer) return;
+
+    const reportViewport = () => {
+      const contentRect = content.getBoundingClientRect();
+      const viewportRect = scrollContainer.getBoundingClientRect();
+      const visibleTop = Math.max(0, viewportRect.top - contentRect.top);
+      const visibleBottom = Math.min(contentRect.height, viewportRect.bottom - contentRect.top);
+      const top = Math.min(1, visibleTop / contentRect.height);
+      const height = Math.max(0, visibleBottom - visibleTop) / contentRect.height;
+      onViewportChange(top, height);
+    };
+
+    const resizeObserver = new ResizeObserver(reportViewport);
+    resizeObserver.observe(content);
+    resizeObserver.observe(scrollContainer);
+    scrollContainer.addEventListener("scroll", reportViewport, { passive: true });
+    reportViewport();
+
+    return () => {
+      resizeObserver.disconnect();
+      scrollContainer.removeEventListener("scroll", reportViewport);
+    };
+  }, [documentId, editor, onViewportChange]);
+
+  useEffect(() => {
     if (!editor) return;
     editor.view.dispatch(editor.state.tr.setMeta(searchHighlightsKey, searchQuery));
   }, [editor, searchQuery]);
@@ -698,6 +729,22 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorPro
         }
         return true;
       },
+      scrollToFraction(fraction: number) {
+        const frame = frameRef.current;
+        const content = frame?.querySelector<HTMLElement>(".document-content");
+        const scrollContainer = frame?.closest<HTMLElement>(".editor-surface");
+        if (!content || !scrollContainer) return false;
+        const contentRect = content.getBoundingClientRect();
+        const viewportRect = scrollContainer.getBoundingClientRect();
+        const contentTop = contentRect.top - viewportRect.top + scrollContainer.scrollTop;
+        const target = contentTop + Math.max(0, Math.min(1, fraction)) * contentRect.height
+          - scrollContainer.clientHeight / 2;
+        scrollContainer.scrollTop = Math.max(
+          0,
+          Math.min(target, scrollContainer.scrollHeight - scrollContainer.clientHeight),
+        );
+        return true;
+      },
     }),
     [
       bullets,
@@ -842,7 +889,7 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorPro
   ]);
 
   return (
-    <div className="document-editor-frame">
+    <div className="document-editor-frame" ref={frameRef}>
       <div className="paper document-paper">
         <EditorContent editor={editor} />
       </div>
