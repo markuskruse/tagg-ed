@@ -1021,16 +1021,110 @@ input:focus {
   gap: 0.75rem;
 }
 
+.search-replace-panel > .search-controls {
+  display: grid;
+  align-items: stretch;
+  gap: 0.45rem;
+}
+
+.search-control-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.75rem;
+}
+
 .search-replace-panel strong {
   flex: 0 0 auto;
   color: #4d443a;
   font-size: 0.78rem;
 }
 
-.search-replace-panel input {
+.search-heading {
+  display: flex;
+  flex-direction: column;
+  align-self: center;
+  line-height: 1.1;
+}
+
+.search-heading span {
+  margin-top: 0.2rem;
+  color: #877d72;
+  font-size: 0.65rem;
+  white-space: nowrap;
+}
+
+.search-replace-panel input[type="search"],
+.search-replace-panel input[type="text"] {
   width: min(22rem, 42vw);
   padding: 0.45rem 0.6rem;
   font-size: 0.78rem;
+}
+
+.replace-control-row > strong {
+  width: 3.25rem;
+}
+
+.replace-control-row > button {
+  height: 1.8rem;
+  padding: 0 0.7rem;
+  border: 1px solid #cfc3b2;
+  border-radius: 0.35rem;
+  color: #5d544a;
+  background: #fffdf9;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.replace-control-row > button:hover:not(:disabled) {
+  border-color: #9f8f7b;
+  background: #eee6db;
+}
+
+.replace-control-row > button:disabled {
+  opacity: 0.4;
+}
+
+.case-sensitive-option {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.4rem;
+  color: #5d544a;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.case-sensitive-option input {
+  width: 0.9rem;
+  height: 0.9rem;
+  margin: 0;
+}
+
+.search-result-navigation {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
+.search-result-navigation button {
+  display: grid;
+  width: 1.8rem;
+  height: 1.8rem;
+  padding: 0;
+  border: 1px solid #cfc3b2;
+  border-radius: 0.35rem;
+  place-items: center;
+  color: #5d544a;
+  background: #fffdf9;
+}
+
+.search-result-navigation button:hover:not(:disabled) {
+  border-color: #9f8f7b;
+  background: #eee6db;
+}
+
+.search-result-navigation button:disabled {
+  opacity: 0.4;
 }
 
 .search-replace-panel > button {
@@ -1268,6 +1362,12 @@ input:focus {
   border-radius: 0.12rem;
   background: #f6df82;
   box-shadow: 0 0 0 1px rgb(152 115 29 / 12%);
+}
+
+.document-search-current {
+  border-radius: 0.12rem;
+  background: #8fd19e;
+  box-shadow: 0 0 0 1px rgb(42 105 58 / 35%);
 }
 
 .document-tab-character {

@@ -341,6 +341,9 @@ function ProjectWorkspace({
   const [spellCheck, setSpellCheck] = useState(() => localStorage.getItem("tagg-ed-spell-check") !== "false");
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [searchReplacement, setSearchReplacement] = useState("");
   const [styleEditorOpen, setStyleEditorOpen] = useState(false);
   const [editingStyle, setEditingStyle] = useState<StyleSummary | null>(null);
   const [newStyleDefinition, setNewStyleDefinition] = useState<StyleDefinition | null>(null);
@@ -368,6 +371,14 @@ function ProjectWorkspace({
     editorRef.current?.scrollToFraction(fraction);
   }
 
+  function closeSearch() {
+    setSearchReplaceOpen(false);
+    setSearchQuery("");
+    setSearchCaseSensitive(false);
+    setSearchRegex(false);
+    setSearchReplacement("");
+  }
+
   const activeDocument = snapshot.documents.find((document) => document.id === activeDocumentId) ?? null;
   const openDocuments = openDocumentIds
     .map((documentId) => snapshot.documents.find((document) => document.id === documentId))
@@ -380,6 +391,10 @@ function ProjectWorkspace({
     .sort((first, second) => first.sortOrder - second.sortOrder);
   const styleVersion = snapshot.styles.map((style) => `${style.id}:${style.updatedAt}`).join("|");
   const navigationFontSizes = useMemo(() => resolveNavigationFontSizes(snapshot.styles), [snapshot.styles]);
+  const searchResultCount = useMemo(
+    () => countSearchResults(activeDocument?.content.paragraphs ?? [], searchQuery, searchCaseSensitive, searchRegex),
+    [activeDocument, searchCaseSensitive, searchQuery, searchRegex],
+  );
 
   useEffect(() => {
     localStorage.setItem("tagg-ed-spell-check", String(spellCheck));
@@ -763,10 +778,8 @@ function ProjectWorkspace({
             aria-pressed={searchReplaceOpen}
             className={`search-replace-toggle${searchReplaceOpen ? " active" : ""}`}
             onClick={() => {
-              setSearchReplaceOpen((open) => {
-                if (open) setSearchQuery("");
-                return !open;
-              });
+              if (searchReplaceOpen) closeSearch();
+              else setSearchReplaceOpen(true);
             }}
             type="button"
           >
@@ -835,23 +848,88 @@ function ProjectWorkspace({
           >
             {searchReplaceOpen && (
               <section className="search-replace-panel" aria-label="Search and replace">
-                <div>
-                  <strong>Search and replace</strong>
-                  <input
-                    aria-label="Search the current document"
-                    autoFocus
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="Search this document"
-                    type="search"
-                    value={searchQuery}
-                  />
+                <div className="search-controls">
+                  <div className="search-control-row">
+                    <div className="search-heading">
+                      <strong>Search</strong>
+                      <span>{searchResultCount} found</span>
+                    </div>
+                    <input
+                      aria-label="Search the current document"
+                      autoFocus
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      placeholder="Search this document"
+                      type="search"
+                      value={searchQuery}
+                    />
+                    <label className="case-sensitive-option">
+                      <input
+                        checked={searchCaseSensitive}
+                        onChange={(event) => {
+                          setSearchCaseSensitive(event.target.checked);
+                          if (event.target.checked) setSearchRegex(false);
+                        }}
+                        type="checkbox"
+                      />
+                      <span>Case sensitive</span>
+                    </label>
+                    <label className="case-sensitive-option">
+                      <input
+                        checked={searchRegex}
+                        onChange={(event) => {
+                          setSearchRegex(event.target.checked);
+                          if (event.target.checked) setSearchCaseSensitive(false);
+                        }}
+                        type="checkbox"
+                      />
+                      <span>Regex</span>
+                    </label>
+                    <div className="search-result-navigation">
+                      <button
+                        aria-label="Previous search result"
+                        disabled={searchResultCount === 0}
+                        onClick={() => editorRef.current?.goToSearchResult("previous")}
+                        title="Previous result"
+                        type="button"
+                      >↑</button>
+                      <button
+                        aria-label="Next search result"
+                        disabled={searchResultCount === 0}
+                        onClick={() => editorRef.current?.goToSearchResult("next")}
+                        title="Next result"
+                        type="button"
+                      >↓</button>
+                    </div>
+                  </div>
+                  <div className="search-control-row replace-control-row">
+                    <strong>Replace</strong>
+                    <input
+                      aria-label="Replacement text"
+                      onChange={(event) => setSearchReplacement(event.target.value)}
+                      placeholder="Replace with"
+                      type="text"
+                      value={searchReplacement}
+                    />
+                    <button
+                      disabled={searchResultCount === 0}
+                      onClick={() => editorRef.current?.replaceNextSearchResult(searchReplacement)}
+                      type="button"
+                    >Replace next</button>
+                    <button
+                      disabled={searchResultCount === 0}
+                      onClick={() => editorRef.current?.goToSearchResult("next")}
+                      type="button"
+                    >Skip</button>
+                    <button
+                      disabled={searchResultCount === 0}
+                      onClick={() => editorRef.current?.replaceAllSearchResults(searchReplacement)}
+                      type="button"
+                    >Replace all</button>
+                  </div>
                 </div>
                 <button
                   aria-label="Close search and replace"
-                  onClick={() => {
-                    setSearchReplaceOpen(false);
-                    setSearchQuery("");
-                  }}
+                  onClick={closeSearch}
                   type="button"
                 >×</button>
               </section>
@@ -892,7 +970,9 @@ function ProjectWorkspace({
                   onViewportChange={handleDocumentViewportChange}
                   paragraphs={activeDocument.content.paragraphs}
                   ref={editorRef}
+                  searchCaseSensitive={searchCaseSensitive}
                   searchQuery={searchQuery}
+                  searchRegex={searchRegex}
                   spellCheck={spellCheck}
                   styles={snapshot.styles}
                   title={activeDocument.title}
@@ -1136,4 +1216,27 @@ function resolveNavigationFontSizes(styles: StyleSummary[]) {
 
   for (const style of styles) resolve(style.name);
   return resolved;
+}
+
+function countSearchResults(
+  paragraphs: DocumentParagraph[],
+  query: string,
+  caseSensitive: boolean,
+  regex: boolean,
+) {
+  const searchSource = regex ? query : query.trim();
+  if (!searchSource) return 0;
+  let pattern: RegExp;
+  try {
+    const escapedQuery = regex ? searchSource : searchSource.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    pattern = new RegExp(escapedQuery, caseSensitive ? "gu" : "giu");
+  } catch {
+    return 0;
+  }
+  return paragraphs.reduce(
+    (count, paragraph) => count + Array.from(
+      paragraph.text.map((span) => span.text).join("").matchAll(pattern),
+    ).filter((match) => match[0].length > 0).length,
+    0,
+  );
 }

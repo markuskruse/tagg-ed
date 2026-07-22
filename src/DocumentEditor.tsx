@@ -1,16 +1,18 @@
-import { Extension, JSONContent, Mark, Node } from "@tiptap/core";
+import { Editor, Extension, JSONContent, Mark, Node } from "@tiptap/core";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef } from "react";
 
 import { DocumentParagraph, DocumentSpan } from "./project";
 
 interface DocumentEditorProps {
   documentId: string;
   paragraphs: DocumentParagraph[];
+  searchCaseSensitive: boolean;
   searchQuery: string;
+  searchRegex: boolean;
   title: string;
   spellCheck: boolean;
   styles: EditorStyle[];
@@ -51,6 +53,9 @@ export interface DocumentEditorHandle {
   applyStyle: (styleName: string, type: "paragraph" | "character") => boolean;
   assignParagraphStyleAndClearCharacterStyles: (styleName: string) => boolean;
   focusParagraph: (paragraphIndex: number) => boolean;
+  goToSearchResult: (direction: "next" | "previous") => number | null;
+  replaceNextSearchResult: (replacement: string) => boolean;
+  replaceAllSearchResults: (replacement: string) => number;
   scrollToFraction: (fraction: number) => boolean;
 }
 
@@ -263,8 +268,20 @@ const VisibleTabs = Extension.create({
 });
 
 interface SearchHighlightState {
+  activeFrom: number | null;
+  activeTo: number | null;
+  caseSensitive: boolean;
   query: string;
+  regex: boolean;
   decorations: DecorationSet;
+}
+
+interface SearchHighlightOptions {
+  activeFrom: number | null;
+  activeTo: number | null;
+  caseSensitive: boolean;
+  query: string;
+  regex: boolean;
 }
 
 const searchHighlightsKey = new PluginKey<SearchHighlightState>("searchHighlights");
@@ -276,18 +293,34 @@ const SearchHighlights = Extension.create({
       new Plugin<SearchHighlightState>({
         key: searchHighlightsKey,
         state: {
-          init: () => ({ query: "", decorations: DecorationSet.empty }),
+          init: () => ({ activeFrom: null, activeTo: null, caseSensitive: false, query: "", regex: false, decorations: DecorationSet.empty }),
           apply: (transaction, current) => {
-            const nextQuery = transaction.getMeta(searchHighlightsKey) as string | undefined;
-            const query = nextQuery ?? current.query;
-            if (nextQuery !== undefined || transaction.docChanged) {
+            const nextOptions = transaction.getMeta(searchHighlightsKey) as SearchHighlightOptions | undefined;
+            const caseSensitive = nextOptions?.caseSensitive ?? current.caseSensitive;
+            const query = nextOptions?.query ?? current.query;
+            const regex = nextOptions?.regex ?? current.regex;
+            const activeFrom = nextOptions
+              ? nextOptions.activeFrom
+              : current.activeFrom === null ? null : transaction.mapping.map(current.activeFrom);
+            const activeTo = nextOptions
+              ? nextOptions.activeTo
+              : current.activeTo === null ? null : transaction.mapping.map(current.activeTo);
+            if (nextOptions !== undefined || transaction.docChanged) {
               return {
+                activeFrom,
+                activeTo,
+                caseSensitive,
                 query,
-                decorations: createSearchHighlights(transaction.doc, query),
+                regex,
+                decorations: createSearchHighlights(transaction.doc, query, caseSensitive, regex, activeFrom, activeTo),
               };
             }
             return {
+              activeFrom,
+              activeTo,
+              caseSensitive,
               query,
+              regex,
               decorations: current.decorations.map(transaction.mapping, transaction.doc),
             };
           },
@@ -373,7 +406,7 @@ const ParagraphSpacing = Extension.create({
 });
 
 export const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(function DocumentEditor(
-  { documentId, paragraphs, searchQuery, title, spellCheck, styles, onChange, onOutlineChange, onViewportChange },
+  { documentId, paragraphs, searchCaseSensitive, searchQuery, searchRegex, title, spellCheck, styles, onChange, onOutlineChange, onViewportChange },
   ref,
 ) {
   const loaded = useRef(false);
@@ -580,10 +613,16 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorPro
     };
   }, [documentId, editor, onViewportChange]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editor) return;
-    editor.view.dispatch(editor.state.tr.setMeta(searchHighlightsKey, searchQuery));
-  }, [editor, searchQuery]);
+    editor.view.dispatch(editor.state.tr.setMeta(searchHighlightsKey, {
+      activeFrom: null,
+      activeTo: null,
+      caseSensitive: searchCaseSensitive,
+      query: searchQuery,
+      regex: searchRegex,
+    } satisfies SearchHighlightOptions));
+  }, [editor, searchCaseSensitive, searchQuery, searchRegex]);
 
   useEffect(() => {
     if (!editor || !loaded.current) return;
@@ -729,6 +768,96 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorPro
         }
         return true;
       },
+      goToSearchResult(direction: "next" | "previous") {
+        if (!editor) return null;
+        const matches = findSearchMatches(editor.state.doc, searchQuery, searchCaseSensitive, searchRegex);
+        if (!matches.length) return null;
+        const selectionStart = editor.state.selection.from;
+        let index: number;
+        if (direction === "next") {
+          const nextIndex = matches.findIndex((match) => match.from > selectionStart);
+          index = nextIndex >= 0 ? nextIndex : 0;
+        } else {
+          let previousIndex = -1;
+          for (let candidate = matches.length - 1; candidate >= 0; candidate -= 1) {
+            if (matches[candidate].from < selectionStart) {
+              previousIndex = candidate;
+              break;
+            }
+          }
+          index = previousIndex >= 0 ? previousIndex : matches.length - 1;
+        }
+        const match = matches[index];
+        editor.view.dispatch(editor.state.tr
+          .setSelection(TextSelection.create(editor.state.doc, match.from))
+          .setMeta(searchHighlightsKey, {
+            activeFrom: match.from,
+            activeTo: match.to,
+            caseSensitive: searchCaseSensitive,
+            query: searchQuery,
+            regex: searchRegex,
+          } satisfies SearchHighlightOptions)
+          .scrollIntoView());
+        editor.view.focus();
+        scrollEditorPositionIntoView(editor, match.from);
+        return index;
+      },
+      replaceNextSearchResult(replacement: string) {
+        if (!editor) return false;
+        const matches = findSearchMatches(editor.state.doc, searchQuery, searchCaseSensitive, searchRegex);
+        if (!matches.length) return false;
+        const { from } = editor.state.selection;
+        const highlightState = searchHighlightsKey.getState(editor.state);
+        const selectedIndex = matches.findIndex(
+          (match) => match.from === highlightState?.activeFrom && match.to === highlightState.activeTo,
+        );
+        const nextIndex = matches.findIndex((match) => match.from > from);
+        const replaceIndex = selectedIndex >= 0 ? selectedIndex : nextIndex >= 0 ? nextIndex : 0;
+        const match = matches[replaceIndex];
+        let transaction = editor.state.tr.insertText(replacement, match.from, match.to);
+        if (matches.length > 1) {
+          const followingMatch = matches[(replaceIndex + 1) % matches.length];
+          const followingFrom = transaction.mapping.map(followingMatch.from);
+          const followingTo = transaction.mapping.map(followingMatch.to);
+          transaction = transaction.setSelection(
+            TextSelection.create(transaction.doc, followingFrom),
+          ).setMeta(searchHighlightsKey, {
+            activeFrom: followingFrom,
+            activeTo: followingTo,
+            caseSensitive: searchCaseSensitive,
+            query: searchQuery,
+            regex: searchRegex,
+          } satisfies SearchHighlightOptions);
+        } else {
+          transaction = transaction.setMeta(searchHighlightsKey, {
+            activeFrom: null,
+            activeTo: null,
+            caseSensitive: searchCaseSensitive,
+            query: searchQuery,
+            regex: searchRegex,
+          } satisfies SearchHighlightOptions);
+        }
+        editor.view.dispatch(transaction.scrollIntoView());
+        editor.view.focus();
+        if (matches.length > 1) {
+          const followingMatch = matches[(replaceIndex + 1) % matches.length];
+          scrollEditorPositionIntoView(editor, transaction.mapping.map(followingMatch.from));
+        }
+        return true;
+      },
+      replaceAllSearchResults(replacement: string) {
+        if (!editor) return 0;
+        const matches = findSearchMatches(editor.state.doc, searchQuery, searchCaseSensitive, searchRegex);
+        if (!matches.length) return 0;
+        let transaction = editor.state.tr;
+        for (let index = matches.length - 1; index >= 0; index -= 1) {
+          const match = matches[index];
+          transaction = transaction.insertText(replacement, match.from, match.to);
+        }
+        editor.view.dispatch(transaction.scrollIntoView());
+        editor.view.focus();
+        return matches.length;
+      },
       scrollToFraction(fraction: number) {
         const frame = frameRef.current;
         const content = frame?.querySelector<HTMLElement>(".document-content");
@@ -757,6 +886,9 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorPro
       leftIndents,
       numbering,
       rightIndents,
+      searchCaseSensitive,
+      searchQuery,
+      searchRegex,
       spacesAfter,
       spacesBefore,
       underlines,
@@ -900,23 +1032,66 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorPro
 function createSearchHighlights(
   document: Parameters<typeof DecorationSet.create>[0],
   query: string,
+  caseSensitive: boolean,
+  regex: boolean,
+  activeFrom: number | null,
+  activeTo: number | null,
 ) {
-  const trimmedQuery = query.trim();
-  if (!trimmedQuery) return DecorationSet.empty;
-  const pattern = new RegExp(escapeRegularExpression(trimmedQuery), "giu");
-  const decorations: Decoration[] = [];
+  const decorations = findSearchMatches(document, query, caseSensitive, regex).map((match) =>
+    Decoration.inline(match.from, match.to, {
+      class: match.from === activeFrom && match.to === activeTo
+        ? "document-search-current"
+        : "document-search-match",
+    }),
+  );
+  return DecorationSet.create(document, decorations);
+}
+
+function scrollEditorPositionIntoView(editor: Editor, position: number) {
+  window.requestAnimationFrame(() => {
+    const scrollContainer = editor.view.dom.closest(".editor-surface");
+    if (!(scrollContainer instanceof HTMLElement)) return;
+    const positionRect = editor.view.coordsAtPos(position);
+    const containerRect = scrollContainer.getBoundingClientRect();
+    const margin = 16;
+    if (positionRect.top < containerRect.top + margin) {
+      scrollContainer.scrollTop += positionRect.top - containerRect.top - margin;
+    } else if (positionRect.bottom > containerRect.bottom - margin) {
+      scrollContainer.scrollTop += positionRect.bottom - containerRect.bottom + margin;
+    }
+  });
+}
+
+function findSearchMatches(
+  document: Parameters<typeof DecorationSet.create>[0],
+  query: string,
+  caseSensitive: boolean,
+  regex: boolean,
+) {
+  const pattern = createSearchPattern(query, caseSensitive, regex);
+  if (!pattern) return [];
+  const matches: Array<{ from: number; to: number }> = [];
   document.descendants((node, position) => {
     if (node.type.name !== "paragraph") return true;
     for (const match of node.textContent.matchAll(pattern)) {
       if (match.index === undefined) continue;
+      if (match[0].length === 0) continue;
       const from = position + 1 + match.index;
-      decorations.push(
-        Decoration.inline(from, from + match[0].length, { class: "document-search-match" }),
-      );
+      matches.push({ from, to: from + match[0].length });
     }
     return false;
   });
-  return DecorationSet.create(document, decorations);
+  return matches;
+}
+
+function createSearchPattern(query: string, caseSensitive: boolean, regex: boolean) {
+  const searchSource = regex ? query : query.trim();
+  if (!searchSource) return null;
+  try {
+    return new RegExp(regex ? searchSource : escapeRegularExpression(searchSource), caseSensitive ? "gu" : "giu");
+  } catch {
+    return null;
+  }
 }
 
 function escapeRegularExpression(value: string) {
