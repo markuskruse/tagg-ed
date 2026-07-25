@@ -42,6 +42,30 @@ npm run build
 
 On Linux, the native build requires Rust/Cargo, WebKitGTK 4.1 development packages, and librsvg development packages. Run `npm run tauri info` to check the host.
 
+## Windows build
+
+The repository includes a GitHub Actions workflow that builds 64-bit Windows
+installers on a Windows runner:
+
+1. Push the repository to GitHub.
+2. Open **Actions**, select **Build Windows installers**, and choose
+   **Run workflow**.
+3. Download the `tagg-ed-windows-x64` artifact from the completed workflow run.
+
+The artifact contains both an MSI installer and an NSIS setup executable. Pushing
+a tag whose name starts with `v` (for example, `v0.1.0`) also runs the build.
+
+To build on a Windows computer instead, install the Tauri 2 Windows prerequisites,
+Node.js 22, and stable Rust, then run:
+
+```powershell
+npm ci
+npm run tauri build -- --target x86_64-pc-windows-msvc
+```
+
+The installers are written below
+`src-tauri\target\x86_64-pc-windows-msvc\release\bundle`.
+
 ## Architecture
 
 The React frontend calls narrow commands in `src-tauri/src/lib.rs`. Rust owns file dialogs, archive parsing, project state, validation, and writes. The webview has no general filesystem permission.
